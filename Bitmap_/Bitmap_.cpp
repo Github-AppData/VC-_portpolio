@@ -30,7 +30,6 @@ BOOL g_press = false; // 스페이스 바 누름 여부 확인 - 게임 시작
 BOOL g_portal_crash = false; // 포탈 충돌 여부 확인
 BOOL g_Key_D = false; // 
 BOOL is_no_crash = false;
-BOOL is_no_skel_crash = false;
 BOOL is_complete = false;
 
 int stage_count = 1;
@@ -40,7 +39,6 @@ BOOL is_item_die = false; // 아이템을 먹었는지 확인 유무
 int g_jump_limit = 0; // 점프 제한
 int speed_plus = 0; // 
 BOOL is_hp_decrease = false; // hp 감소
-BOOL is_hp_skel_decrease = false; // skeleton hp 감소
 int dx, dy;
 int mouse_x, mouse_y;
 BOOL ground_is_crash = false;
@@ -124,7 +122,6 @@ std::vector<Player> v_player;
 std::vector<Player>::iterator iter = v_player.begin();
 
 // struct 객체 선언
-HDC hdc;
 HWND hWnd;
 Object ground;
 Object floors;
@@ -137,6 +134,59 @@ skeleton_area_limit skel_limit; // skeleton 이동 영역제한
 Bullet* bullet = new Bullet(); // 총알
 HANDLE bullet_handle;
 
+// 비트맵 파일을 읽어 메모리 DC에 연결한다.
+void load_bitmap(LPCWSTR path, HBITMAP& bmp, HDC& dc)
+{
+	bmp = (HBITMAP)LoadImage(NULL, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
+	dc = CreateCompatibleDC(NULL);
+	SelectObject(dc, bmp);
+}
+
+// DC를 먼저 지워야 연결된 비트맵도 지울 수 있다.
+void release_bitmap(HBITMAP& bmp, HDC& dc)
+{
+	DeleteDC(dc);
+	DeleteObject(bmp);
+	dc = NULL;
+	bmp = NULL;
+}
+
+// 게임에 쓰는 비트맵은 시작할 때 한 번만 읽는다. (WM_CREATE)
+void load_all_bitmaps()
+{
+	load_bitmap(L"b1.bmp", bitmap1, bitmap_dc1); // stage1 배경 (1 ~ 5)
+	load_bitmap(L"b2.bmp", bitmap2, bitmap_dc2);
+	load_bitmap(L"b3.bmp", bitmap3, bitmap_dc3);
+	load_bitmap(L"b4.bmp", bitmap4, bitmap_dc4);
+	load_bitmap(L"b5.bmp", bitmap5, bitmap_dc5);
+	load_bitmap(L"basic_standing.bmp", bitmap6, bitmap_dc6); // Player
+	load_bitmap(L"speed_item.bmp", bitmap7, bitmap_dc7); // Speed_item
+	load_bitmap(L"Skeleton1.bmp", bitmap8, bitmap_dc8); // Skeleton
+	load_bitmap(L"bullet.bmp", bitmap9, bitmap_dc9); // 총알
+	load_bitmap(L"stage2-1.bmp", bitmap10, bitmap_dc10); // stage2 배경 (10 ~ 12)
+	load_bitmap(L"stage2-2.bmp", bitmap11, bitmap_dc11);
+	load_bitmap(L"stage2-3.bmp", bitmap12, bitmap_dc12);
+	load_bitmap(L"bitmap21.bmp", bitmap13, bitmap_dc13); // iceCream
+}
+
+// 종료할 때 한 번만 해제한다. (WM_DESTROY)
+void release_all_bitmaps()
+{
+	release_bitmap(bitmap1, bitmap_dc1);
+	release_bitmap(bitmap2, bitmap_dc2);
+	release_bitmap(bitmap3, bitmap_dc3);
+	release_bitmap(bitmap4, bitmap_dc4);
+	release_bitmap(bitmap5, bitmap_dc5);
+	release_bitmap(bitmap6, bitmap_dc6);
+	release_bitmap(bitmap7, bitmap_dc7);
+	release_bitmap(bitmap8, bitmap_dc8);
+	release_bitmap(bitmap9, bitmap_dc9);
+	release_bitmap(bitmap10, bitmap_dc10);
+	release_bitmap(bitmap11, bitmap_dc11);
+	release_bitmap(bitmap12, bitmap_dc12);
+	release_bitmap(bitmap13, bitmap_dc13);
+}
+
 // attack bitmap
 void Player_bullet(HDC hdc)
 {
@@ -147,7 +197,6 @@ void Player_bullet(HDC hdc)
 DWORD WINAPI D_Player_bullet(LPVOID param)
 {
 	// 쓰레드가 발동되면 무한루프
-	hdc = GetDC(hWnd);
 	while (true)
 	{
 		// 충돌 기능 모두 여기서 - check, hp decrease...
@@ -158,11 +207,16 @@ DWORD WINAPI D_Player_bullet(LPVOID param)
 
 		float degree = sqrt(pow(dx, 2) + pow(dy, 2));
 
-		// 이동 - 미 완성 (속도와 방향 구해야 한다.)
-		bullet->x += 10.f * (dx / degree);
-		bullet->y += 10.f * (dy / degree);
+		// 이동 (제자리를 클릭하면 방향이 없으므로 움직이지 않는다)
+		if (degree > 0)
+		{
+			bullet->x += 10.f * (dx / degree);
+			bullet->y += 10.f * (dy / degree);
+		}
 
-		if(static_cast<int>(bullet->x) >= mouse_x)
+		// 총알 → 마우스 벡터와 발사 방향의 내적이 0 이하이면 목표에 도달했거나 지나친 것이다.
+		// 내적을 쓰면 왼쪽, 오른쪽, 위, 아래 어느 방향으로 쏴도 똑같이 판정된다.
+		if ((mouse_x - bullet->x) * dx + (mouse_y - bullet->y) * dy <= 0)
 		{
 			// 멈췄다는 BOOL 함수 넣어주고.
 			is_stop = true;
@@ -170,8 +224,8 @@ DWORD WINAPI D_Player_bullet(LPVOID param)
 			bullet->x = -20;
 			bullet->y = -20;
 
-			// Thread를 죽이고
-			ExitThread(thread_id_Player_bullet);
+			// Thread 종료
+			return 0;
 		}
 
 		// Thread 잠시멈춤
@@ -182,7 +236,6 @@ DWORD WINAPI D_Player_bullet(LPVOID param)
 		// 화면 무효화
 		InvalidateRect(hWnd, NULL, false);
 	}
-	ResumeThread(bullet_handle);
 	return 0;
 }
 
@@ -242,44 +295,12 @@ void player_move(WPARAM wParam)
 
 void is_bullet_crash_judement()
 {
-	// 충돌 판정 
-	if (bullet->y > 270)
-	{
-		// 왼쪽 충돌 판정 - Complete
-		// 1. Player가 Skeleton의 왼쪽에 있으면서
-		// 2. bullet의 x가 skeleton의 x보다 클 경우 조건을 충족한다.
-		if (s_player.x - s_player.width / 2 < skel.x - skel.width / 2 && bullet->x > skel.x - skel.width / 2)
-		{
-			int ad;
-			// 조건 충족
-			is_hp_skel_decrease = true;
-		}
+	// 충돌 판정 : 총알이 Skeleton의 좌우 범위 안에 있고, 높이도 맞아야 한다.
+	int skel_left = skel.x - skel.width / 2;
+	BOOL is_hit = bullet->y > 270 && bullet->x > skel_left && bullet->x <= skel_left + 70;
 
-		// 오른쪽 충돌 판정 - Complete
-		// 1. Player가 Skeleton의 오른쪽에 있으면서, 2. bullet의 x가 skeleton의 x보다 작을 경우 조건을 충족한다.
-		if (s_player.x - s_player.width / 2 > skel.x - skel.width / 2 && bullet->x < skel.x - skel.width / 2 + 60)
-		{
-			// 조건 충족
-			is_hp_skel_decrease = true;
-		}
-	}
-	// is_no_skel_crash == false - 부딪히것 임
-	//
-
-	// bullet is_no_skel_crash check
-	if (bullet->x > skel.x - skel.width / 2 + 70)
+	if (is_hit == true && p_skel->is_death == false)
 	{
-		int adddd;
-		is_no_skel_crash = true;
-	}
-	else
-	{
-		is_no_skel_crash = false;
-	}
-
-	if (is_hp_skel_decrease == true && is_no_skel_crash == false)
-	{
-		int ad;
 		if (p_skel->hp <= 0)
 		{
 			p_skel->is_death = true;
@@ -291,7 +312,6 @@ void is_bullet_crash_judement()
 		else
 		{
 			p_skel->hp -= 2;
-			is_hp_skel_decrease = false;
 		}
 	}
 	InvalidateRect(hWnd, NULL, false);
@@ -389,6 +409,9 @@ void is_object_crash()
 			is_item_die = true;
 		}
 	}
+
+	// 스켈레톤이 죽어야 스테이지 클리어 (모든 스테이지 공통)
+	is_complete = p_skel->is_death;
 
 	// Portal - 특정 조건을 충족하면 장소 이동하도록
 	if (portal.x + 10 < s_player.x + s_player.width / 2 && is_complete == true)
@@ -556,6 +579,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 	case WM_CREATE:
 	{
+		load_all_bitmaps();
+
 		// Player x,y / Size
 		s_player.x = 50;
 		s_player.y = 336;
@@ -631,7 +656,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		}
 
 		// 스테이지에 돌아가야 이동 가능
-		if (g_press == true || stage_count == 2)
+		if ((g_press == true && stage_count == 1) || stage_count == 2)
 		{
 			player_move(wParam);
 			is_object_crash();
@@ -651,7 +676,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		new_bitmap = CreateCompatibleBitmap(memDC, resolution.x, resolution.y);
 		hdc = CreateCompatibleDC(memDC);
 		old_bitmap = (HBITMAP)SelectObject(hdc, new_bitmap);
-		DeleteObject(old_bitmap);
 		PatBlt(hdc, 0, 0, resolution.x, resolution.y, WHITENESS);
 
 		WCHAR speed[128];
@@ -661,81 +685,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
 
 		/******** Bitmap ********/
-
-		// Background Bitmap
-		bitmap1 = (HBITMAP)LoadImage(NULL, L"b1.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc1 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_1 = (HBITMAP)SelectObject(bitmap_dc1, bitmap1);
-		DeleteObject(old_bitmap_1);
-
-		bitmap2 = (HBITMAP)LoadImage(NULL, L"b2.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc2 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_2 = (HBITMAP)SelectObject(bitmap_dc2, bitmap2);
-		DeleteObject(old_bitmap_2);
-
-		bitmap3 = (HBITMAP)LoadImage(NULL, L"b3.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc3 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_3 = (HBITMAP)SelectObject(bitmap_dc3, bitmap3);
-		DeleteObject(old_bitmap_3);
-
-		bitmap4 = (HBITMAP)LoadImage(NULL, L"b4.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc4 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_4 = (HBITMAP)SelectObject(bitmap_dc4, bitmap4);
-		DeleteObject(old_bitmap_4);
-
-		bitmap5 = (HBITMAP)LoadImage(NULL, L"b5.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc5 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_5 = (HBITMAP)SelectObject(bitmap_dc5, bitmap5);
-		DeleteObject(old_bitmap_5);
-
-		// Player = basic_standing.bmp - 6
-		bitmap6 = (HBITMAP)LoadImage(NULL, L"basic_standing.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc6 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_6 = (HBITMAP)SelectObject(bitmap_dc6, bitmap6);
-		DeleteObject(old_bitmap_6);
-
-		// speed_item.bmp - 7
-		bitmap7 = (HBITMAP)LoadImage(NULL, L"speed_item.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc7 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_7 = (HBITMAP)SelectObject(bitmap_dc7, bitmap7);
-		DeleteObject(old_bitmap_7);
-
-		// skeleton1.bmp - 8
-		bitmap8 = (HBITMAP)LoadImage(NULL, L"Skeleton1.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc8 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_8 = (HBITMAP)SelectObject(bitmap_dc8, bitmap8);
-		DeleteObject(old_bitmap_8);
-
-		// attack.bmp - 9
-		bitmap9 = (HBITMAP)LoadImage(NULL, L"bullet.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc9 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_9 = (HBITMAP)SelectObject(bitmap_dc9, bitmap9);
-		DeleteObject(old_bitmap_9);
-
-		// stage2-1.bmp - 10
-		bitmap10 = (HBITMAP)LoadImage(NULL, L"stage2-1.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc10 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_10 = (HBITMAP)SelectObject(bitmap_dc10, bitmap10);
-		DeleteObject(old_bitmap_10);
-
-		// stage2-2.bmp - 11
-		bitmap11 = (HBITMAP)LoadImage(NULL, L"stage2-2.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc11 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_11 = (HBITMAP)SelectObject(bitmap_dc11, bitmap11);
-		DeleteObject(old_bitmap_11);
-
-		// stage2-3.bmp - 12
-		bitmap12 = (HBITMAP)LoadImage(NULL, L"stage2-3.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc12 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_12 = (HBITMAP)SelectObject(bitmap_dc12, bitmap12);
-		DeleteObject(old_bitmap_12);
-
-		// bitmap21.bmp - 13
-		bitmap13 = (HBITMAP)LoadImage(NULL, L"bitmap21.bmp", IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-		bitmap_dc13 = CreateCompatibleDC(hdc);
-		HBITMAP old_bitmap_13 = (HBITMAP)SelectObject(bitmap_dc13, bitmap13);
-		DeleteObject(old_bitmap_13);
-
 
 		// 비트맵에 대한 정보를 담는다.
 		GetObject(bitmap1, sizeof(BITMAP), &bitmap_info); // Background
@@ -778,22 +727,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		// stage 2
 		if (stage_count == 2)
 		{
-			WCHAR clear[128];
-			// stage1 bitmap delete
-			DeleteDC(bitmap_dc1);
-			DeleteObject(bitmap1);
-			DeleteDC(bitmap_dc2);
-			DeleteObject(bitmap2);
-			DeleteDC(bitmap_dc3);
-			DeleteObject(bitmap3);
-			DeleteDC(bitmap_dc4);
-			DeleteObject(bitmap4);
-			DeleteDC(bitmap_dc5);
-			DeleteObject(bitmap5);
 			WCHAR buf3[128];
 
 			wsprintf(buf3, L"stage2 !");
-			wsprintf(clear, L"Game Clear !");
 
 			TextOut(hdc, 300, 220, buf3, wcslen(buf3));
 
@@ -851,7 +787,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			// Flow Hp_Bar config - skeletom, Player
 			my_b = CreateSolidBrush(RGB(255, 0, 0));
 			os_b = (HBRUSH)SelectObject(hdc, my_b);
-			DeleteObject(os_b);
 
 			// skeleton, Player HP Bar
 			if (p_skel->is_death == false)
@@ -863,6 +798,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 				Rectangle(hdc, s_player.x - 45, s_player.y + 18, (s_player.x - 45) + p_player->hp, s_player.y + 23); // Player - hp_bar
 			}
 
+			SelectObject(hdc, os_b); // 선택된 브러시는 지울 수 없으므로 원래 브러시로 되돌린다.
 			DeleteObject(my_b);
 
 			Player_bullet(hdc);
@@ -947,7 +883,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			// Flow Hp_Bar config - skeletom, Player
 			my_b = CreateSolidBrush(RGB(255, 0, 0));
 			os_b = (HBRUSH)SelectObject(hdc, my_b);
-			DeleteObject(os_b);
 
 			// skeleton, Player HP Bar
 			if (p_skel->is_death == false)
@@ -959,32 +894,31 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 				Rectangle(hdc, s_player.x - 45, s_player.y + 18, (s_player.x - 45) + p_player->hp, s_player.y + 23); // Player - hp_bar
 			}
 
+			SelectObject(hdc, os_b); // 선택된 브러시는 지울 수 없으므로 원래 브러시로 되돌린다.
 			DeleteObject(my_b);
 
 			Player_bullet(hdc);
 		}
 
+		// 모든 스테이지 클리어
+		if (stage_count >= 3)
+		{
+			WCHAR clear[128];
+
+			TransparentBlt(hdc, 0, 0, 700, 400, bitmap_dc10, 0, 0, stage2_width, stage2_height, RGB(255, 255, 255));
+			TransparentBlt(hdc, 0, 0, 700, 400, bitmap_dc11, 0, 0, stage2_width, stage2_height, RGB(255, 255, 255));
+			TransparentBlt(hdc, 0, 0, 700, 400, bitmap_dc12, 0, 0, stage2_width, stage2_height, RGB(255, 255, 255));
+
+			wsprintf(clear, L"Game Clear !");
+			TextOut(hdc, 300, 180, clear, wcslen(clear));
+		}
+
 		BitBlt(memDC, 0, 0, resolution.x, resolution.y, hdc, 0, 0, SRCCOPY);
 
-		// 비트맵 메모리 해제
-		DeleteDC(bitmap_dc6);
-		DeleteObject(bitmap6);
-		DeleteDC(bitmap_dc7);
-		DeleteObject(bitmap7);
-		DeleteDC(bitmap_dc8);
-		DeleteObject(bitmap8);
-		DeleteDC(bitmap_dc9);
-		DeleteObject(bitmap9);
-		DeleteDC(bitmap_dc10);
-		DeleteObject(bitmap10);
-		DeleteDC(bitmap_dc11);
-		DeleteObject(bitmap11);
-		DeleteDC(bitmap_dc12);
-		DeleteObject(bitmap12);
-
-		DeleteDC(hdc);
-		DeleteDC(memDC);
+		// 더블 버퍼링 자원 해제 (memDC는 EndPaint가 해제한다)
+		SelectObject(hdc, old_bitmap);
 		DeleteObject(new_bitmap);
+		DeleteDC(hdc);
 		EndPaint(hWnd, &ps);
 	}
 	break;
@@ -1007,6 +941,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	break;
 
 	case WM_DESTROY:
+		release_all_bitmaps();
 		PostQuitMessage(0);
 		break;
 	default:
